@@ -2,8 +2,8 @@
 
 A small, production-minded RAG app: paste text, store it in a **cloud vector DB**, retrieve with **MMR + reranker**, and get an **LLM answer with inline citations**.
 
-- **Live URL:** `<add your Render URL here>`
-- **Resume:** `<add your resume link here>`
+- **Live URL:** `<https://mini-rag-6ocn.onrender.com>`
+- **Resume:** `<https://drive.google.com/file/d/1HVJpdjO1rwQFM_BVUDbKxktLnFcrmE1f/view?usp=sharing>`
 
 ## Architecture
 
