@@ -1,0 +1,27 @@
+[
+  {
+    "q": "What chunk size and overlap are commonly recommended?",
+    "expected_keywords": ["800", "1,200"],
+    "expected_section": "Chunking"
+  },
+  {
+    "q": "What does MMR do after the top-k chunks are fetched?",
+    "expected_keywords": ["diverse", "duplicate"],
+    "expected_section": "Retrieval with MMR"
+  },
+  {
+    "q": "Why is a reranker applied only to a shortlist?",
+    "expected_keywords": ["slower", "shortlist"],
+    "expected_section": "Reranking"
+  },
+  {
+    "q": "How many numbers can an embedding vector contain, as an example?",
+    "expected_keywords": ["1,024"],
+    "expected_section": "Embeddings and vector databases"
+  },
+  {
+    "q": "What should the system do if the passages do not contain the answer?",
+    "expected_keywords": ["say so", "guessing"],
+    "expected_section": "Grounded answers and citations"
+  }
+]

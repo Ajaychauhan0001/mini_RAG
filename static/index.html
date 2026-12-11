@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mini RAG</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1c2230; --muted:#6a7387; --line:#e2e6ee; --accent:#2f5bea; --warn:#b45309; --err:#b91c1c; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14171f; --card:#1d212c; --ink:#e8ebf2; --muted:#98a1b5; --line:#2b3140; --accent:#6f8fff; --warn:#f0a95b; --err:#ff8a8a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.55 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+  main { max-width:900px; margin:0 auto; padding:24px 16px 60px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  .sub { color:var(--muted); margin:0 0 20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:16px; }
+  h2 { font-size:15px; margin:0 0 10px; }
+  label { display:block; font-size:13px; color:var(--muted); margin:8px 0 4px; }
+  input[type=text], textarea { width:100%; padding:10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--ink); font:inherit; }
+  textarea { min-height:160px; resize:vertical; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:10px; }
+  button { background:var(--accent); color:#fff; border:0; border-radius:8px; padding:9px 16px; font:inherit; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+  button.ghost { background:transparent; color:var(--accent); border:1px solid var(--line); }
+  .status { font-size:13px; color:var(--muted); }
+  .status.err { color:var(--err); }
+  .answer { white-space:pre-wrap; font-size:16px; }
+  .answer.none { color:var(--warn); }
+  .src { border-top:1px solid var(--line); padding-top:10px; margin-top:10px; }
+  .src b { color:var(--accent); }
+  .meta { font-size:12px; color:var(--muted); }
+  .snip { font-size:13px; margin-top:4px; white-space:pre-wrap; }
+  .stats { display:flex; gap:16px; flex-wrap:wrap; font-size:12px; color:var(--muted); margin-top:12px; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Mini RAG</h1>
+  <p class="sub">Paste text, ask a question, get a cited answer. Qdrant + MMR + Cohere Rerank + Groq.</p>
+
+  <section class="card">
+    <h2>1. Add text</h2>
+    <label for="title">Title (used as the citation source)</label>
+    <input id="title" type="text" value="Pasted text" maxlength="200">
+    <label for="doc">Paste text (markdown headings become sections)</label>
+    <textarea id="doc" placeholder="Paste your document here..."></textarea>
+    <div class="row">
+      <button id="ingestBtn">Store in vector DB</button>
+      <label class="ghost" style="margin:0;cursor:pointer">
+        <input id="file" type="file" accept=".txt,.md,text/plain,text/markdown" hidden>
+        <span style="border:1px solid var(--line);border-radius:8px;padding:8px 14px;color:var(--accent)">Upload .txt / .md (optional)</span>
+      </label>
+      <span id="ingestStatus" class="status"></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>2. Ask a question</h2>
+    <input id="q" type="text" placeholder="e.g. What does a reranker do?" maxlength="1000">
+    <div class="row">
+      <button id="askBtn">Ask</button>
+      <span id="askStatus" class="status"></span>
+    </div>
+  </section>
+
+  <section class="card" id="result" hidden>
+    <h2>Answer</h2>
+    <div id="answer" class="answer"></div>
+    <div id="sources"></div>
+    <div id="stats" class="stats"></div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+function setStatus(el, msg, isErr) {
+  el.textContent = msg || "";
+  el.classList.toggle("err", !!isErr);
+}
+
+async function api(path, body) {
+  const res = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  let data = {};
+  try { data = await res.json(); } catch (_) {}
+  if (!res.ok) {
+    const msg = data.error || (data.detail && JSON.stringify(data.detail)) || ("HTTP " + res.status);
+    throw new Error(msg);
+  }
+  return data;
+}
+
+$("file").addEventListener("change", (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    $("doc").value = reader.result;
+    $("title").value = f.name;
+    setStatus($("ingestStatus"), "Loaded " + f.name + " - click Store.");
+  };
+  reader.onerror = () => setStatus($("ingestStatus"), "Could not read file", true);
+  reader.readAsText(f);
+});
+
+$("ingestBtn").addEventListener("click", async () => {
+  const text = $("doc").value.trim();
+  if (!text) return setStatus($("ingestStatus"), "Paste some text first", true);
+  $("ingestBtn").disabled = true;
+  setStatus($("ingestStatus"), "Chunking, embedding, upserting...");
+  try {
+    const r = await api("/api/ingest", { text, title: $("title").value.trim() || "Pasted text" });
+    setStatus($("ingestStatus"),
+      `Stored ${r.chunks} chunk(s) in ${r.latency_ms} ms (~${r.est_embed_tokens} tokens, ~$${r.est_cost_usd})`);
+  } catch (err) {
+    setStatus($("ingestStatus"), err.message, true);
+  } finally {
+    $("ingestBtn").disabled = false;
+  }
+});
+
+function renderAnswer(r) {
+  $("result").hidden = false;
+  const a = $("answer");
+  a.textContent = r.answer;
+  a.classList.toggle("none", !!r.no_answer);
+
+  const box = $("sources");
+  box.textContent = "";
+  if (r.sources.length) {
+    const h = document.createElement("div");
+    h.className = "meta"; h.style.marginTop = "14px"; h.textContent = "SOURCES";
+    box.appendChild(h);
+  }
+  r.sources.forEach((s, i) => {
+    const d = document.createElement("div");
+    d.className = "src";
+    const head = document.createElement("div");
+    const n = document.createElement("b"); n.textContent = "[" + (i + 1) + "] ";
+    head.appendChild(n);
+    head.appendChild(document.createTextNode(s.title + " - " + s.section));
+    const m = document.createElement("div");
+    m.className = "meta";
+    m.textContent = `chunk #${s.position} | rerank score ${s.relevance}`;
+    const t = document.createElement("div");
+    t.className = "snip";
+    t.textContent = s.text.length > 500 ? s.text.slice(0, 500) + "..." : s.text;
+    d.append(head, m, t);
+    box.appendChild(d);
+  });
+
+  const t = r.timings || {}, u = r.usage || {};
+  const parts = [`total ${t.total_ms ?? "?"} ms`];
+  if (t.retrieve_ms != null) parts.push(`retrieve ${t.retrieve_ms} ms`);
+  if (t.rerank_ms != null) parts.push(`rerank ${t.rerank_ms} ms`);
+  if (t.llm_ms != null) parts.push(`LLM ${t.llm_ms} ms`);
+  if (u.llm_prompt_tokens != null) parts.push(`tokens in/out ${u.llm_prompt_tokens}/${u.llm_completion_tokens}`);
+  parts.push(`est. cost ~$${r.est_cost_usd}`);
+  $("stats").textContent = "";
+  parts.forEach((p) => { const s = document.createElement("span"); s.textContent = p; $("stats").appendChild(s); });
+}
+
+async function ask() {
+  const query = $("q").value.trim();
+  if (!query) return setStatus($("askStatus"), "Type a question first", true);
+  $("askBtn").disabled = true;
+  setStatus($("askStatus"), "Retrieving, reranking, answering...");
+  try {
+    renderAnswer(await api("/api/query", { query }));
+    setStatus($("askStatus"), "");
+  } catch (err) {
+    setStatus($("askStatus"), err.message, true);
+  } finally {
+    $("askBtn").disabled = false;
+  }
+}
+$("askBtn").addEventListener("click", ask);
+$("q").addEventListener("keydown", (e) => { if (e.key === "Enter") ask(); });
+</script>
+</body>
+</html>
